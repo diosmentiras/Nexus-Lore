@@ -1,0 +1,64 @@
+{
+  "schema_version": 2,
+  "worlds": [
+    {
+      "id": "echo-isles",
+      "name": "回声群岛",
+      "slug": "echo-isles",
+      "description": "潮水每隔三年退去一次，露出通往旧城的灯塔。领航员林清从一段来自未来的航海日志里，听见了自己的声音。",
+      "meta": {
+        "premise_points": [
+          "群岛之间没有固定的航道，船员靠钟声与星图辨认方向。",
+          "每逢大退潮，沉入海底的声音会在岸上重现。",
+          "白帆会保管航海日志，只有亲历者可以更改自己的记录。"
+        ]
+      }
+    }
+  ],
+  "documents": [
+    {
+      "id": "log",
+      "world_id": "echo-isles",
+      "title": "领航日志 · 第一次退潮",
+      "source_site": "原创示例",
+      "content": "1888年4月16日，林清加入白帆会，成为第一位从旧港出发的领航员。临行前，守塔人夏岚把一只铜制听潮仪交给她。\n\n三年后，林清在回声湾点亮灯塔。就在那一刻，听潮仪里传出她自己的声音。\n\n“别在月亮落下前返航。”",
+      "status": "imported"
+    }
+  ],
+  "entities": [
+    {
+      "id": "navigator", "world_id": "echo-isles", "name": "林清", "entity_type": "character",
+      "source_document_id": "log", "faction_id": "sails", "summary": "旧港出身的领航员，能够从微弱的回声辨认航向。",
+      "background": "她从不让别人代写自己的日志。一次退潮改变了这个习惯。",
+      "tags": ["领航员", "旧港"],
+      "meta": { "character": { "aliases": "阿清", "role": "白帆会领航员", "personality": "沉着、固执，每次出航前都要重新绘制星图。", "motivation": "找到沉没的家乡。", "conflict": "相信自己的判断，却必须面对来自未来的警告。", "arc": "从独自决定航向，到愿意让同伴掌舵。" } }
+    },
+    {
+      "id": "keeper", "world_id": "echo-isles", "name": "夏岚", "entity_type": "character",
+      "source_document_id": "log", "summary": "熟悉旧城航标的守塔人，负责校准听潮仪。",
+      "tags": ["守塔人"], "meta": { "character": { "role": "守塔人", "voice": "说起往事时总用将来时。" } }
+    },
+    {
+      "id": "sails", "world_id": "echo-isles", "name": "白帆会", "entity_type": "faction",
+      "source_document_id": "log", "summary": "管理航标和日志的领航员组织。", "tags": ["航海"]
+    },
+    {
+      "id": "bay", "world_id": "echo-isles", "name": "回声湾", "entity_type": "location",
+      "source_document_id": "log", "summary": "群岛最深的海湾，退潮时能看见旧城的塔尖。", "tags": ["灯塔", "退潮"]
+    },
+    {
+      "id": "instrument", "world_id": "echo-isles", "name": "听潮仪", "entity_type": "item",
+      "source_document_id": "log", "summary": "装着三枚铜簧的航海仪器，能接收海底传来的声音。", "tags": ["航海"]
+    }
+  ],
+  "relations": [
+    { "id": "a", "world_id": "echo-isles", "source_document_id": "log", "source_id": "navigator", "target_id": "sails", "relation_type": "member", "date_start": "1888-04-16", "label": "加入" },
+    { "id": "b", "world_id": "echo-isles", "source_document_id": "log", "source_id": "navigator", "target_id": "keeper", "relation_type": "ally", "label": "航行伙伴" },
+    { "id": "c", "world_id": "echo-isles", "source_document_id": "log", "source_id": "navigator", "target_id": "instrument", "relation_type": "owns", "label": "保管" },
+    { "id": "d", "world_id": "echo-isles", "source_document_id": "log", "source_id": "keeper", "target_id": "bay", "relation_type": "located_at", "label": "值守" }
+  ],
+  "events": [
+    { "id": "first", "world_id": "echo-isles", "source_document_id": "log", "title": "林清加入白帆会", "date": "1888-04-16", "description": "林清从旧港启程，夏岚交给她一只听潮仪。", "entity_ids": ["navigator","keeper","sails","instrument"], "tags": ["初航"] },
+    { "id": "second", "world_id": "echo-isles", "source_document_id": "log", "title": "点亮回声湾灯塔", "date": "三年后", "date_context": "林清加入白帆会之后的第三年", "description": "听潮仪传来一个来自未来的警告。", "entity_ids": ["navigator","bay","instrument"], "tags": ["退潮"] }
+  ]
+}

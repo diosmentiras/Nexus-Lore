@@ -1,5 +1,6 @@
-﻿<template>
+<template>
+  <NuxtLoadingIndicator color="#72dcc9" />
   <NuxtLayout>
-    <NuxtPage />
+    <NuxtPage :page-key="(route) => route.path" />
   </NuxtLayout>
 </template>

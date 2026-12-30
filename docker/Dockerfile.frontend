@@ -1,18 +1,17 @@
-﻿# Frontend Dockerfile (Nuxt 3/4 SSR)
-FROM node:22-alpine
-
+FROM node:22-alpine AS builder
 WORKDIR /app
-
+ENV NUXT_TELEMETRY_DISABLED=1
+COPY package.json package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY . .
 ARG NUXT_API_PROXY=http://backend:8000/api/**
 ENV NUXT_API_PROXY=$NUXT_API_PROXY
-
-COPY package*.json ./
-RUN npm ci --only=production
-
-COPY . .
-
 RUN npm run build
 
+FROM node:22-alpine
+WORKDIR /app
+ENV NODE_ENV=production NITRO_HOST=0.0.0.0 NITRO_PORT=3000
+COPY --from=builder --chown=node:node /app/.output ./.output
+USER node
 EXPOSE 3000
-
 CMD ["node", ".output/server/index.mjs"]

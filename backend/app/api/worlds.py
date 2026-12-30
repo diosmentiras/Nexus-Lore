@@ -2,47 +2,32 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, HTTPException
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.session import get_db
+from app.db.session import DbSession
 from app.models import World
 from app.schemas import WorldCreate, WorldResponse, WorldUpdate
-from app.services.world_service import ensure_default_world
+from app.services.world_service import DEFAULT_WORLD_SLUG, require_world
 
 router = APIRouter(prefix="/api/worlds", tags=["Worlds"])
 
 
 @router.get("", response_model=list[WorldResponse])
-async def list_worlds(db: AsyncSession = Depends(get_db)):
-    await ensure_default_world(db)
-    result = await db.execute(select(World))
-    worlds = list(result.scalars().all())
-    worlds.sort(
-        key=lambda world: (
-            int((world.meta or {}).get("available_article_count", 0)),
-            int((world.meta or {}).get("article_count", 0)),
-            world.name,
-        ),
-        reverse=True,
-    )
-    return worlds
+async def list_worlds(*, db: DbSession):
+    return (await db.scalars(select(World).order_by(World.name, World.id))).all()
 
 
 @router.get("/{world_id}", response_model=WorldResponse)
-async def get_world(world_id: str, db: AsyncSession = Depends(get_db)):
-    world = await db.get(World, world_id)
-    if not world:
-        raise HTTPException(404, "World not found")
-    return world
+async def get_world(world_id: str, *, db: DbSession):
+    return await require_world(db, world_id)
 
 
 @router.post("", response_model=WorldResponse, status_code=201)
-async def create_world(data: WorldCreate, db: AsyncSession = Depends(get_db)):
+async def create_world(data: WorldCreate, *, db: DbSession):
     existing = (await db.execute(select(World).where(World.slug == data.slug))).scalar_one_or_none()
     if existing:
-        raise HTTPException(409, "World slug already exists")
+        raise HTTPException(409, "此世界标识已被使用，请换一个标识")
     world = World(**data.model_dump(by_alias=True))
     db.add(world)
     await db.flush()
@@ -51,16 +36,18 @@ async def create_world(data: WorldCreate, db: AsyncSession = Depends(get_db)):
 
 
 @router.patch("/{world_id}", response_model=WorldResponse)
-async def update_world(world_id: str, data: WorldUpdate, db: AsyncSession = Depends(get_db)):
-    world = await db.get(World, world_id)
-    if not world:
-        raise HTTPException(404, "World not found")
+async def update_world(world_id: str, data: WorldUpdate, *, db: DbSession):
+    world = await require_world(db, world_id, write=True)
 
     update = data.model_dump(exclude_unset=True, by_alias=True)
     if "slug" in update:
-        existing = (await db.execute(select(World).where(World.slug == update["slug"], World.id != world_id))).scalar_one_or_none()
+        if world.slug == DEFAULT_WORLD_SLUG and update["slug"] != world.slug:
+            raise HTTPException(400, "默认世界的标识不可修改")
+        existing = (
+            await db.execute(select(World).where(World.slug == update["slug"], World.id != world_id))
+        ).scalar_one_or_none()
         if existing:
-            raise HTTPException(409, "World slug already exists")
+            raise HTTPException(409, "此世界标识已被使用，请换一个标识")
 
     for key, val in update.items():
         setattr(world, key, val)
@@ -70,10 +57,9 @@ async def update_world(world_id: str, data: WorldUpdate, db: AsyncSession = Depe
 
 
 @router.delete("/{world_id}", status_code=204)
-async def delete_world(world_id: str, db: AsyncSession = Depends(get_db)):
-    world = await db.get(World, world_id)
-    if not world:
-        raise HTTPException(404, "World not found")
-    if world.slug == "default":
-        raise HTTPException(400, "Default world cannot be deleted")
+async def delete_world(world_id: str, *, db: DbSession):
+    world = await require_world(db, world_id, write=True)
+    if world.slug == DEFAULT_WORLD_SLUG:
+        raise HTTPException(400, "不能删除默认世界")
     await db.delete(world)
+    await db.flush()

@@ -1,158 +1,140 @@
-﻿<template>
-  <ol class="timeline-list" aria-label="世界观时间线">
-    <li v-for="(event, index) in sortedEvents" :key="event.id" class="timeline-event">
-      <div class="timeline-rail" aria-hidden="true">
-        <span class="event-index">{{ String(index + 1).padStart(2, "0") }}</span>
-        <span v-if="index < sortedEvents.length - 1" class="rail-line"></span>
-      </div>
-      <article class="event-content">
-        <header class="event-header">
-          <time class="event-date">{{ event.date }}</time>
-          <span v-if="event.date_context" class="date-context">{{ event.date_context }}</span>
-        </header>
-        <h3>{{ event.title }}</h3>
-        <p v-if="event.description" class="event-description">{{ event.description }}</p>
-        <div v-if="event.tags?.length" class="event-tags">
-          <span v-for="tag in event.tags" :key="tag">{{ tag }}</span>
-        </div>
-      </article>
-    </li>
-  </ol>
-</template>
-
 <script setup lang="ts">
-import { computed } from "vue"
-
-interface TimelineEvent {
-  id: string
-  title: string
-  date: string
-  date_order?: number
-  date_context?: string
-  description?: string
-  entities?: string[]
-  tags?: string[]
+import { CalendarRange, Minus, Plus, RotateCcw } from "lucide-vue-next"
+import type { LoreEvent } from "~/utils/lore"
+const props = defineProps<{ events: LoreEvent[] }>()
+const lower = defineModel<number | string>("lower", { required: true })
+const upper = defineModel<number | string>("upper", { required: true })
+const years = computed(() =>
+  props.events.map((row) => yearOf(row.date)).filter((year): year is number => year !== null),
+)
+const first = computed(() => Math.min(...years.value))
+const last = computed(() => Math.max(...years.value))
+const start = computed(() => (lower.value === "" ? first.value : Number(lower.value)))
+const end = computed(() => (upper.value === "" ? last.value : Number(upper.value)))
+const bins = computed(() => {
+  if (!years.value.length || start.value > end.value) return []
+  const size = Math.max(1, Math.ceil((end.value - start.value + 1) / 42))
+  const groups = Array.from({ length: Math.ceil((end.value - start.value + 1) / size) }, (_, i) => ({
+    from: start.value + i * size,
+    to: Math.min(end.value, start.value + (i + 1) * size - 1),
+    count: 0,
+  }))
+  for (const year of years.value) {
+    const group = groups[Math.floor((year - start.value) / size)]
+    if (group && year <= end.value) group.count++
+  }
+  return groups
+})
+const max = computed(() => Math.max(1, ...bins.value.map((group) => group.count)))
+function change(a: number, b: number) {
+  lower.value = a
+  upper.value = b
 }
-
-const props = defineProps<{ events: TimelineEvent[] }>()
-
-const sortedEvents = computed(() => [...props.events].sort((a, b) => {
-  const orderDifference = sortableDate(a) - sortableDate(b)
-  if (orderDifference) return orderDifference
-  return a.date.localeCompare(b.date, "zh-CN")
-}))
-
-function sortableDate(event: TimelineEvent) {
-  const parts = event.date.match(/\d+/g)?.map(Number) || []
-  if (parts.length) return parts[0] * 10000 + (parts[1] || 0) * 100 + (parts[2] || 0)
-  return event.date_order || Number.MAX_SAFE_INTEGER
+function reset() {
+  lower.value = ""
+  upper.value = ""
+}
+function zoom(scale: number) {
+  const midpoint = (start.value + end.value) / 2
+  const span = Math.max(1, Math.round((end.value - start.value + 1) * scale))
+  if (span >= last.value - first.value + 1) {
+    reset()
+    return
+  }
+  const a = Math.max(first.value, Math.min(last.value - span + 1, Math.ceil(midpoint - span / 2)))
+  change(a, a + span - 1)
 }
 </script>
 
+<template>
+  <section v-if="years.length" class="track panel stack-sm">
+    <div class="spread">
+      <div class="row">
+        <CalendarRange class="accent" :size="17" /><strong>事件分布</strong><small>点击柱形查看区间</small>
+      </div>
+      <div class="row controls">
+        <input v-model="lower" type="number" step="1" :placeholder="String(first)" aria-label="起始年" /><small
+          >至</small
+        >
+        <input v-model="upper" type="number" step="1" :placeholder="String(last)" aria-label="结束年" />
+        <button class="icon-btn ghost" aria-label="缩小时间轴" @click="zoom(2)"><Minus :size="15" /></button>
+        <button class="icon-btn ghost" aria-label="放大时间轴" :disabled="end <= start" @click="zoom(0.5)">
+          <Plus :size="15" />
+        </button>
+        <button class="icon-btn ghost" aria-label="重置时间范围" @click="reset">
+          <RotateCcw :size="15" />
+        </button>
+      </div>
+    </div>
+    <p v-if="start > end" class="warn">起始年不能晚于结束年。</p>
+    <template v-else>
+      <div class="bars">
+        <button
+          v-for="bin in bins"
+          :key="bin.from"
+          :disabled="!bin.count"
+          :title="`${bin.from}–${bin.to} 年 · ${bin.count} 个事件`"
+          :aria-label="`${bin.from} 至 ${bin.to} 年，${bin.count} 个事件`"
+          @click="change(bin.from, bin.to)"
+        >
+          <span :style="{ height: bin.count ? Math.sqrt(bin.count / max) * 100 + '%' : '3px' }" />
+        </button>
+      </div>
+      <div class="spread mono small">
+        <span>{{ start }} 年</span><span v-if="start !== end">{{ end }} 年</span>
+      </div>
+    </template>
+  </section>
+</template>
 <style scoped>
-.timeline-list {
-  list-style: none;
-  width: min(920px, 100%);
-  margin: 0 auto;
+.track {
+  padding: 12px 18px;
 }
-
-.timeline-event {
-  display: grid;
-  grid-template-columns: 52px minmax(0, 1fr);
-  gap: var(--space-4);
-  min-width: 0;
+.controls {
+  gap: 4px;
+  flex-wrap: wrap;
 }
-
-.timeline-rail {
+.controls input[type="number"] {
+  width: 90px;
+  min-height: 33px;
+  padding: 5px 8px;
+  font: 13px var(--mono);
+}
+.controls button {
+  width: 31px;
+  min-height: 31px;
+}
+.bars {
   display: flex;
-  flex-direction: column;
-  align-items: center;
-  min-height: 100%;
+  gap: 3px;
+  align-items: stretch;
+  height: 44px;
+  background: repeating-linear-gradient(0deg, var(--line) 0 1px, transparent 1px 19px);
 }
-
-.event-index {
-  width: 36px;
-  height: 36px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border: 1px solid var(--color-border-focus);
-  border-radius: 50%;
-  color: var(--color-accent-cyan);
-  background: var(--color-bg-primary);
-  font-family: var(--font-mono);
-  font-size: var(--font-size-xs);
-  flex-shrink: 0;
-}
-
-.rail-line {
-  width: 1px;
-  min-height: 48px;
+.bars button {
   flex: 1;
-  background: var(--color-border);
-}
-
-.event-content {
-  min-width: 0;
-  padding: 2px 0 var(--space-8);
-  border-bottom: 1px solid var(--color-border);
-  margin-bottom: var(--space-6);
-}
-
-.timeline-event:last-child .event-content {
-  margin-bottom: 0;
-}
-
-.event-header {
   display: flex;
-  align-items: baseline;
-  gap: var(--space-3);
-  flex-wrap: wrap;
-  margin-bottom: var(--space-2);
+  align-items: end;
+  justify-content: center;
 }
-
-.event-date {
-  color: var(--color-accent-cyan);
-  font-family: var(--font-mono);
-  font-size: var(--font-size-sm);
-  font-weight: var(--font-weight-semibold);
+.bars span {
+  width: 100%;
+  max-width: 72px;
+  border-radius: 4px 4px 0 0;
+  background: linear-gradient(180deg, #77e2c8, #357169);
 }
-
-.date-context {
-  color: var(--color-text-muted);
-  font-size: var(--font-size-xs);
+.bars button:hover:not(:disabled) span {
+  background: var(--amber);
 }
-
-.event-content h3 {
-  color: var(--color-text-primary);
-  font-size: var(--font-size-lg);
-  letter-spacing: 0;
-  overflow-wrap: anywhere;
+.bars button:disabled span {
+  background: var(--hover);
 }
-
-.event-description {
-  margin-top: var(--space-2);
-  color: var(--color-text-secondary);
-  line-height: var(--line-height-relaxed);
-}
-
-.event-tags {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-top: var(--space-3);
-}
-
-.event-tags span {
-  padding: 2px 7px;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-sm);
-  color: var(--color-text-muted);
-  font-size: var(--font-size-xs);
-}
-
-@media (max-width: 560px) {
-  .timeline-event { grid-template-columns: 40px minmax(0, 1fr); gap: var(--space-2); }
-  .event-index { width: 30px; height: 30px; }
+@media (max-width: 490px) {
+  .track {
+    padding: 12px;
+  }
+  .controls input[type="number"] {
+    width: 75px;
+  }
 }
 </style>

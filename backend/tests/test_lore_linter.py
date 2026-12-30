@@ -1,5 +1,5 @@
-from types import SimpleNamespace
 import unittest
+from types import SimpleNamespace
 
 from app.services.lore_linter import build_lint_candidates, normalize_entity_name, parse_temporal_order
 

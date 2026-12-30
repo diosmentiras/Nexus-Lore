@@ -2,10 +2,17 @@
 __pycache__/
 *.py[cod]
 venv/
+.venv*/
+.workbench/
+.ruff_cache/
+.pytest_cache/
 .env
 
 # Node
 node_modules/
+node_modules-*/
+playwright-report/
+test-results/
 .nuxt/
 .output/
 dist/

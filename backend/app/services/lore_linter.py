@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from collections.abc import Iterable
 from dataclasses import dataclass, field
-from typing import Any, Iterable
+from typing import Any
 
+from app.services.chronology import offset_in, parse_date
 
 ENGINE_VERSION = "rules-v1"
 
@@ -40,7 +42,9 @@ def parse_temporal_order(value: str | None) -> int | None:
     if not value:
         return None
     normalized = unicodedata.normalize("NFKC", value).strip().lower()
-    if normalized in _UNKNOWN_DATES:
+    if absolute := parse_date(value):
+        return absolute.year
+    if normalized in _UNKNOWN_DATES or offset_in(normalized):
         return None
 
     century = re.search(r"(公元前)?\s*(\d{1,3})\s*世纪", normalized)
@@ -61,11 +65,37 @@ def _id(value: Any) -> str | None:
     return str(value) if value is not None else None
 
 
-def _event_order(event: Any) -> int | None:
-    explicit = getattr(event, "date_order", 0) or 0
-    if explicit:
-        return int(explicit)
-    return parse_temporal_order(getattr(event, "date", None))
+def _event_order(event: Any, *, upper: bool = False) -> int | None:
+    label = getattr(event, "date", None)
+    if value := parse_date(label):
+        return value.end if upper else value.order
+    if offset_in(label or ""):
+        return None
+    return getattr(event, "date_order", 0) or None
+
+
+def _is_death(event: Any, entity: Any, entity_map: dict) -> bool:
+    text = " ".join([event.title or "", event.description or "", " ".join(event.tags or [])])
+    if not _DEATH_PATTERN.search(text) or _POSTHUMOUS_PATTERN.search(text):
+        return False
+    if re.search(
+        r"(?:没有|并未|未曾|避免|险些|假装|并非|否认|未)(?:被)?(?:死亡|去世|牺牲|阵亡|遇害|处决|身亡|毙命|杀)", text
+    ):
+        return False
+    actors = [entity_map.get(str(k)) for k in event.entity_ids]
+    if sum(getattr(item, "entity_type", None) == "character" for item in actors) <= 1:
+        return True
+    # Several participants need not share the fate of the named character.
+    return bool(
+        re.search(
+            re.escape(entity.name)
+            + r"(?:\s|在战斗中|不幸|当场|因伤|英勇|最终|被敌军)*"
+            + "(?:"
+            + _DEATH_PATTERN.pattern
+            + ")",
+            text,
+        )
+    )
 
 
 def build_lint_candidates(
@@ -73,6 +103,8 @@ def build_lint_candidates(
     entities: Iterable[Any],
     relations: Iterable[Any],
     events: Iterable[Any],
+    *,
+    other_world_ids: set[str] | None = None,
 ) -> list[IssueCandidate]:
     """Run structural and timeline rules against already-loaded ORM objects."""
     entity_list = list(entities)
@@ -144,15 +176,18 @@ def build_lint_candidates(
         target = entity_map.get(target_id)
         if not source or not target:
             missing = "源实体" if not source else "目标实体"
+            crosses = bool(other_world_ids and (source_id in other_world_ids or target_id in other_world_ids))
             issues.append(
                 IssueCandidate(
                     severity="error",
-                    title="关系包含失效引用",
-                    description=f"关系“{getattr(relation, 'label', None) or relation.relation_type}”的{missing}不存在。",
-                    issue_type="dangling_relation",
-                    entity1_id=source_id if source else target_id,
+                    title="关系跨越了世界边界" if crosses else "关系包含失效引用",
+                    description="关系端点属于其他世界，请核实归档范围。"
+                    if crosses
+                    else f"关系“{getattr(relation, 'label', None) or relation.relation_type}”的{missing}不存在。",
+                    issue_type="cross_world_relation" if crosses else "dangling_relation",
+                    entity1_id=source_id if source else target_id if target else None,
                     entity1_name=source.name if source else (target.name if target else None),
-                    source_lore_id=source_id if source else target_id,
+                    source_lore_id=source_id if source else target_id if target else None,
                     meta={"relation_id": _id(relation.id)},
                 )
             )
@@ -191,6 +226,10 @@ def build_lint_candidates(
 
         start = parse_temporal_order(getattr(relation, "date_start", None))
         end = parse_temporal_order(getattr(relation, "date_end", None))
+        first = parse_date(getattr(relation, "date_start", None))
+        last = parse_date(getattr(relation, "date_end", None))
+        if first and last:
+            start, end = first.order, last.end
         if start is not None and end is not None and start > end:
             issues.append(
                 IssueCandidate(
@@ -203,7 +242,11 @@ def build_lint_candidates(
                     entity1_name=source.name,
                     entity2_name=target.name,
                     source_lore_id=source_id,
-                    meta={"relation_id": _id(relation.id), "date_start": relation.date_start, "date_end": relation.date_end},
+                    meta={
+                        "relation_id": _id(relation.id),
+                        "date_start": relation.date_start,
+                        "date_end": relation.date_end,
+                    },
                 )
             )
 
@@ -225,31 +268,32 @@ def build_lint_candidates(
             events_by_entity.setdefault(entity_id, []).append(event)
 
     for entity_id, entity_events in events_by_entity.items():
+        entity = entity_map[entity_id]
+        if entity.entity_type != "character":
+            continue
         ordered = sorted(
             ((order, event) for event in entity_events if (order := _event_order(event)) is not None),
             key=lambda item: item[0],
         )
-        death_events = [
-            (order, event)
-            for order, event in ordered
-            if _DEATH_PATTERN.search(" ".join([event.title or "", event.description or "", " ".join(event.tags or [])]))
-        ]
+        death_events = [(order, event) for order, event in ordered if _is_death(event, entity, entity_map)]
         if not death_events:
             continue
-        death_order, death_event = death_events[0]
+        _, death_event = death_events[0]
+        death_order = _event_order(death_event, upper=True)
         later = next(
             (
                 event
                 for order, event in ordered
                 if order > death_order
                 and event.id != death_event.id
-                and not _POSTHUMOUS_PATTERN.search(" ".join([event.title or "", event.description or "", " ".join(event.tags or [])]))
+                and not _POSTHUMOUS_PATTERN.search(
+                    " ".join([event.title or "", event.description or "", " ".join(event.tags or [])])
+                )
             ),
             None,
         )
-        if not later:
+        if not later or re.search(r"复活|重生|死而复生", f"{later.title} {later.description or ''}"):
             continue
-        entity = entity_map[entity_id]
         issues.append(
             IssueCandidate(
                 severity="error",
@@ -264,6 +308,7 @@ def build_lint_candidates(
                     "death_event_title": death_event.title,
                     "later_event_id": _id(later.id),
                     "later_event_title": later.title,
+                    "source_document_id": _id(getattr(later, "source_document_id", None)),
                 },
             )
         )

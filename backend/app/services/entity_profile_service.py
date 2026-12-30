@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import re
-from typing import Any, Iterable
-
+from collections.abc import Iterable
+from typing import Any
 
 TYPE_LABELS = {
     "character": "人物",
@@ -63,7 +63,7 @@ def _document_evidence(document: Any, aliases: list[str], limit: int = 2) -> lis
         matched = next((alias for alias in aliases if alias.casefold() in line.casefold()), None)
         if not matched:
             continue
-        excerpt = "\n".join(lines[max(0, index - 1): min(len(lines), index + 2)])
+        excerpt = "\n".join(lines[max(0, index - 1) : min(len(lines), index + 2)])
         if len(excerpt) > 420:
             excerpt = excerpt[:417].rstrip() + "..."
         fingerprint = re.sub(r"\s+", "", excerpt).casefold()
@@ -107,7 +107,11 @@ def build_entity_profile(
         "containment": "该异常",
     }.get(entity.entity_type, "该设定")
 
-    if adaptation and adaptation.casefold() not in GENERIC_ADAPTATIONS and adaptation.casefold() != entity.name.casefold():
+    if (
+        adaptation
+        and adaptation.casefold() not in GENERIC_ADAPTATIONS
+        and adaptation.casefold() != entity.name.casefold()
+    ):
         adaptation_sentence = f"在西部改写中，{subject}被重新设定为“{adaptation.rstrip('。.')}”。"
     elif canonical.casefold() != entity.name.casefold():
         adaptation_sentence = f"该版本基本保留原型的核心身份，并以“{entity.name}”进入西部叙事。"
@@ -141,9 +145,7 @@ def build_entity_profile(
         if not shared_ids:
             continue
         shared_titles = [
-            documents_by_id[document_id].title
-            for document_id in shared_ids
-            if document_id in documents_by_id
+            documents_by_id[document_id].title for document_id in shared_ids if document_id in documents_by_id
         ]
         co_entities.append(
             {

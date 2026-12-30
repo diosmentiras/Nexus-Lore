@@ -1,0 +1,51 @@
+name: Publish reviewed wiki
+on:
+  workflow_dispatch:
+    inputs:
+      reviewed:
+        description: "我已检查 wiki-site/ 的全部内容，确认可公开发布"
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wiki-pages
+  cancel-in-progress: false
+
+jobs:
+  package:
+    if: inputs.reviewed
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Check the reviewed static files
+        shell: python
+        run: |
+          from pathlib import Path
+          import re
+          site = Path("wiki-site")
+          if site.is_symlink() or not (site / "index.html").is_file():
+              raise SystemExit("Please extract the reviewed wiki to wiki-site/ first")
+          allowed = r"(?:index|chronicle|sources|relations|lore-[0-9]+)\.html|style\.css|filter\.js|\.nojekyll"
+          for path in site.iterdir():
+              if path.is_symlink() or not path.is_file() or not re.fullmatch(allowed, path.name):
+                  raise SystemExit(f"Unexpected file in wiki-site/: {path.name}")
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: wiki-site
+  deploy:
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy reviewed wiki
+        id: deployment
+        uses: actions/deploy-pages@v4

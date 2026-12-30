@@ -1,9 +1,29 @@
 <template>
-  <div ref="containerRef" class="graph-root" role="application" :aria-label="`3D 关系星图，${nodes.length} 个节点，${links.length} 条连接`"></div>
+  <div
+    class="graph-root"
+    role="group"
+    :aria-label="`3D 关系星图，${nodes.length} 个节点，${links.length} 条连接`"
+  >
+    <div ref="containerRef" class="stage" />
+    <div ref="namesRef" class="names">
+      <button
+        v-for="node in captions"
+        :key="node.id"
+        type="button"
+        :style="{ '--tone': node.color || '#72dfc9' }"
+        :aria-label="`查看节点 ${node.name}`"
+        :aria-pressed="node.id === selectedId"
+        :title="node.name"
+        @click="choose(node)"
+      >
+        {{ node.name }}
+      </button>
+    </div>
+  </div>
 </template>
 
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
+import { nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue"
 import * as THREE from "three"
 import type { ForceGraph3DInstance, LinkObject, NodeObject } from "3d-force-graph"
 
@@ -39,8 +59,11 @@ const props = defineProps<{
   selectedId?: string | null
 }>()
 
-const emit = defineEmits<{ nodeSelect: [node: GraphNode | null] }>()
+const emit = defineEmits<{ nodeSelect: [node: GraphNode | null]; unavailable: [] }>()
 const containerRef = ref<HTMLElement | null>(null)
+const captions = shallowRef<RenderNode[]>([])
+const namesRef = ref<HTMLElement>()
+let labelFrame = 0
 let graph: GraphInstance | null = null
 let resizeObserver: ResizeObserver | null = null
 let sphereGuide: THREE.Mesh | null = null
@@ -54,13 +77,17 @@ function endpointId(value: string | RenderNode) {
 }
 
 function escapeHtml(value: string) {
-  return value.replace(/[&<>'"]/g, (character) => ({
-    "&": "&amp;",
-    "<": "&lt;",
-    ">": "&gt;",
-    "'": "&#39;",
-    '"': "&quot;",
-  })[character] || character)
+  return value.replace(
+    /[&<>'"]/g,
+    (character) =>
+      ({
+        "&": "&amp;",
+        "<": "&lt;",
+        ">": "&gt;",
+        "'": "&#39;",
+        '"': "&quot;",
+      })[character] || character,
+  )
 }
 
 function createSphereForce(radius: number, strength = 0.11) {
@@ -77,7 +104,9 @@ function createSphereForce(radius: number, strength = 0.11) {
       node.vz = (node.vz || 0) + z * pull
     }
   }
-  force.initialize = (nextNodes: ForceNode[]) => { nodes = nextNodes }
+  force.initialize = (nextNodes: ForceNode[]) => {
+    nodes = nextNodes
+  }
   return force
 }
 
@@ -88,7 +117,9 @@ function createRenderData() {
     degreeMap.set(endpointId(link.target), (degreeMap.get(endpointId(link.target)) || 0) + 1)
   }
 
-  const sortedNodes = [...props.nodes].sort((a, b) => a.entity_type.localeCompare(b.entity_type) || a.name.localeCompare(b.name))
+  const sortedNodes = [...props.nodes].sort(
+    (a, b) => a.entity_type.localeCompare(b.entity_type) || a.name.localeCompare(b.name),
+  )
   const goldenAngle = Math.PI * (3 - Math.sqrt(5))
   const nodes: RenderNode[] = sortedNodes.map((node, index) => {
     const y = 1 - ((index + 0.5) / Math.max(sortedNodes.length, 1)) * 2
@@ -147,7 +178,10 @@ function rebuildSphereGuide() {
 }
 
 function nodeTooltip(node: RenderNode) {
-  const type = escapeHtml(node.entity_type)
+  const type =
+    node.entity_type === "source"
+      ? "来源文章"
+      : entityLabels[node.entity_type as keyof typeof entityLabels] || "设定"
   return `<div class="nexus-tooltip"><strong>${escapeHtml(node.name)}</strong><span>${type} · ${node.degree} 条连接</span></div>`
 }
 
@@ -182,7 +216,10 @@ function coreGeometry(node: RenderNode, radius: number): THREE.BufferGeometry {
 
 function createStarObject(node: RenderNode) {
   const selected = node.id === props.selectedId
-  const radius = (1.8 + Math.min(Math.sqrt(node.degree), 3.2) * 0.48) * (selected ? 1.35 : 1)
+  const radius =
+    (1.8 + Math.min(Math.sqrt(node.degree), 3.2) * 0.48) *
+    (selected ? 1.35 : 1) *
+    (props.nodes.length <= 20 ? 1.55 : 1)
   const color = starColor(node)
   const group = new THREE.Group()
 
@@ -221,7 +258,7 @@ function createStarObject(node: RenderNode) {
         depthWrite: false,
       }),
     )
-    const rotation = (hashNumber(node.id) % 100) / 100 * Math.PI
+    const rotation = ((hashNumber(node.id) % 100) / 100) * Math.PI
     ring.rotation.set(rotation, rotation * 0.63, 0)
     ring.renderOrder = 4
     group.add(ring)
@@ -230,7 +267,10 @@ function createStarObject(node: RenderNode) {
 }
 
 function linkTouchesNode(link: RenderLink, nodeId: string) {
-  return endpointId(link.source as string | RenderNode) === nodeId || endpointId(link.target as string | RenderNode) === nodeId
+  return (
+    endpointId(link.source as string | RenderNode) === nodeId ||
+    endpointId(link.target as string | RenderNode) === nodeId
+  )
 }
 
 function linkDisplayColor(link: RenderLink) {
@@ -249,7 +289,7 @@ function updateSelection() {
   if (!graph) return
   graph
     .nodeThreeObject(createStarObject)
-    .nodeColor((node) => node.id === props.selectedId ? "#ffffff" : node.color || "#00f0ff")
+    .nodeColor((node) => (node.id === props.selectedId ? "#ffffff" : node.color || "#00f0ff"))
     .nodeVal((node) => {
       const base = node.entity_type === "source" ? 3.8 : 5.2
       const degree = Math.min(node.degree, 10) * 0.75
@@ -284,7 +324,60 @@ function focusNode(node: RenderNode) {
 function zoomBy(factor: number) {
   if (!graph) return
   const position = graph.cameraPosition()
-  graph.cameraPosition({ x: position.x * factor, y: position.y * factor, z: position.z * factor }, undefined, 220)
+  graph.cameraPosition(
+    { x: position.x * factor, y: position.y * factor, z: position.z * factor },
+    undefined,
+    220,
+  )
+}
+
+function choose(node: RenderNode) {
+  emit("nodeSelect", node)
+  focusNode(node)
+}
+
+// Project a limited number of high-degree labels. Keep their text in the DOM for
+// keyboard users and avoid reactive component renders during camera movement.
+function trackLabels() {
+  const point = new THREE.Vector3()
+  let previous = 0
+  function draw(now: number) {
+    if (!graph || !namesRef.value) return
+    labelFrame = requestAnimationFrame(draw)
+    if (now - previous < 32 || document.hidden) return
+    previous = now
+    const { clientWidth: width, clientHeight: height, children } = namesRef.value
+    const occupied: { left: number; top: number; right: number }[] = []
+    const camera = graph.camera()
+    const labels = captions.value.map((node, i) => {
+      const el = children[i] as HTMLButtonElement | undefined
+      return { node, el, w: el?.offsetWidth || 0 }
+    })
+    for (const { node, el, w } of labels) {
+      if (!el) continue
+      point.set(node.x ?? 0, node.y ?? 0, node.z ?? 0).project(camera)
+      const x = Math.round(((point.x + 1) * width) / 2)
+      const y = Math.round(((1 - point.y) * height) / 2)
+      const onScreen = Math.abs(point.z) < 1 && x > 0 && y > 0 && x < width && y < height
+      const left = Math.min(width - w - 3, Math.max(3, x - Math.round(w / 2)))
+      const right = left + w
+      const top = onScreen
+        ? [y + 12, y - 40].find(
+            (candidate) =>
+              candidate > 0 &&
+              candidate < height - 29 &&
+              !occupied.some(
+                (box) => Math.abs(box.top - candidate) < 30 && box.left < right + 4 && box.right > left - 4,
+              ),
+          )
+        : undefined
+      el.style.visibility = top == null ? "hidden" : "visible"
+      if (top == null) continue
+      el.style.transform = `translate(${left}px, ${top}px)`
+      occupied.push({ left, top, right })
+    }
+  }
+  labelFrame = requestAnimationFrame(draw)
 }
 
 function updateGraphData() {
@@ -293,12 +386,17 @@ function updateGraphData() {
   sphereRadius = Math.max(135, Math.min(225, 92 + Math.sqrt(Math.max(props.nodes.length, 1)) * 12))
   graph.pauseAnimation()
   rebuildSphereGuide()
-  graph.graphData(createRenderData())
+  const data = createRenderData()
+  captions.value = [...data.nodes].sort((a, b) => b.degree - a.degree).slice(0, 24)
+  graph.graphData(data)
   window.setTimeout(() => {
     if (!graph || sequence !== updateSequence) return
     graph.d3Force("sphere", createSphereForce(sphereRadius))
     graph.d3Force("charge")?.strength(-78)
-    graph.d3Force("link")?.distance((link: RenderLink) => link.relation_type === "appears_in" ? 48 : 72).strength(0.16)
+    graph
+      .d3Force("link")
+      ?.distance((link: RenderLink) => (link.relation_type === "appears_in" ? 48 : 72))
+      .strength(0.16)
     graph.d3ReheatSimulation()
     updateSelection()
     graph.resumeAnimation()
@@ -315,14 +413,15 @@ async function initializeGraph() {
   const { default: ForceGraph3D } = await import("3d-force-graph")
   if (!containerRef.value) return
   const bounds = container.getBoundingClientRect()
-  const instance = new ForceGraph3D<RenderNode, RenderLink>(container, {
+  // The library exports a non-generic constructor. Only createRenderData supplies nodes and links.
+  const instance = new ForceGraph3D(container, {
     controlType: "orbit",
     rendererConfig: { antialias: true, alpha: true, powerPreference: "low-power" },
-  })
+  }) as unknown as GraphInstance
   instance.pauseAnimation()
   graph = instance
-    .width(Math.max(320, Math.floor(bounds.width)))
-    .height(Math.max(480, Math.floor(bounds.height)))
+    .width(Math.max(220, Math.floor(bounds.width)))
+    .height(Math.max(330, Math.floor(bounds.height)))
     .backgroundColor("#08080d")
     .showNavInfo(false)
     .numDimensions(3)
@@ -336,27 +435,29 @@ async function initializeGraph() {
     .linkColor(linkDisplayColor)
     .linkOpacity(0.62)
     .linkWidth(linkDisplayWidth)
-    .linkDirectionalArrowLength((link) => link.relation_type === "appears_in" ? 2.2 : 4.2)
+    .linkDirectionalArrowLength((link) => (link.relation_type === "appears_in" ? 2.2 : 4.2))
     .linkDirectionalArrowColor(linkDisplayColor)
     .linkDirectionalArrowRelPos(0.7)
-    .linkDirectionalParticles((link) => link.relation_type === "appears_in" ? 0 : 1)
+    .linkDirectionalParticles((link) => (link.relation_type === "appears_in" ? 0 : 1))
     .linkDirectionalParticleColor(linkDisplayColor)
-    .linkDirectionalParticleWidth((link) => link.relation_type === "appears_in" ? 0.8 : 1.45)
-    .linkDirectionalParticleSpeed((link) => link.relation_type === "appears_in" ? 0.0022 : 0.004)
+    .linkDirectionalParticleWidth((link) => (link.relation_type === "appears_in" ? 0.8 : 1.45))
+    .linkDirectionalParticleSpeed((link) => (link.relation_type === "appears_in" ? 0.0022 : 0.004))
     .warmupTicks(40)
     .cooldownTime(8000)
-    .onNodeClick((node) => {
-      emit("nodeSelect", { ...node })
-      focusNode(node)
-    })
+    .onNodeClick(choose)
     .onNodeHover((node) => {
       hoveredNodeId = node?.id || null
       graph?.linkColor(linkDisplayColor).linkWidth(linkDisplayWidth).refresh()
     })
     .onBackgroundClick(() => emit("nodeSelect", null))
 
-  const controls = graph.controls() as { autoRotate?: boolean; autoRotateSpeed?: number; enableDamping?: boolean; dampingFactor?: number }
-  controls.autoRotate = true
+  const controls = graph.controls() as {
+    autoRotate?: boolean
+    autoRotateSpeed?: number
+    enableDamping?: boolean
+    dampingFactor?: number
+  }
+  controls.autoRotate = false
   controls.autoRotateSpeed = 0.32
   controls.enableDamping = true
   controls.dampingFactor = 0.08
@@ -364,10 +465,13 @@ async function initializeGraph() {
 
   resizeObserver = new ResizeObserver(([entry]) => {
     if (!graph || !entry) return
-    graph.width(Math.max(320, Math.floor(entry.contentRect.width))).height(Math.max(480, Math.floor(entry.contentRect.height)))
+    graph
+      .width(Math.max(220, Math.floor(entry.contentRect.width)))
+      .height(Math.max(330, Math.floor(entry.contentRect.height)))
   })
   resizeObserver.observe(container)
   updateGraphData()
+  trackLabels()
 }
 
 defineExpose({
@@ -383,11 +487,22 @@ defineExpose({
 watch(() => [props.nodes, props.links], updateGraphData, { deep: true })
 watch(() => props.selectedId, updateSelection)
 
-onMounted(initializeGraph)
+onMounted(async () => {
+  try {
+    if (!document.createElement("canvas").getContext("webgl2")) {
+      emit("unavailable")
+      return
+    }
+    await initializeGraph()
+  } catch {
+    if (containerRef.value) emit("unavailable")
+  }
+})
 
 onBeforeUnmount(() => {
   updateSequence += 1
   resizeObserver?.disconnect()
+  cancelAnimationFrame(labelFrame)
   disposeGuide(sphereGuide)
   disposeGuide(haloGuide)
   graph?._destructor()
@@ -401,9 +516,44 @@ onBeforeUnmount(() => {
   width: 100%;
   height: 100%;
   min-width: 0;
-  min-height: 480px;
+  min-height: 350px;
   overflow: hidden;
   background: #08080d;
+}
+
+.stage,
+.names {
+  position: absolute;
+  inset: 0;
+}
+.names {
+  pointer-events: none;
+  overflow: hidden;
+  z-index: 2;
+}
+.names button {
+  visibility: hidden;
+  position: absolute;
+  top: 0;
+  left: 0;
+  max-width: min(140px, 38%);
+  padding: 3px 8px;
+  pointer-events: auto;
+  cursor: pointer;
+  color: #e1eaf2;
+  font-size: 12px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  border-radius: 7px;
+  background: #111822e8;
+  border: 1px solid color-mix(in srgb, var(--tone) 35%, transparent);
+}
+.names button:hover,
+.names button:focus-visible,
+.names button[aria-pressed="true"] {
+  color: var(--tone);
+  border-color: var(--tone);
 }
 
 .graph-root :deep(canvas) {

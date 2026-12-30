@@ -1,10 +1,11 @@
+name: nexus-lore
 services:
   db:
     image: postgres:16-alpine
     environment:
       POSTGRES_DB: nexus_lore
       POSTGRES_USER: nexus
-      POSTGRES_PASSWORD: nexus_pass
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-nexus_pass}
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -17,14 +18,14 @@ services:
     build:
       context: ./backend
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     environment:
-      DATABASE_URL: postgresql+asyncpg://nexus:nexus_pass@db:5432/nexus_lore
+      DATABASE_URL: postgresql+asyncpg://nexus:${POSTGRES_PASSWORD:-nexus_pass}@db:5432/nexus_lore
       AI_PROVIDER: ${AI_PROVIDER:-ollama}
       AI_API_KEY: ${AI_API_KEY:-}
       AI_ENDPOINT: ${DOCKER_AI_ENDPOINT:-http://host.docker.internal:11434}
-      AI_MODEL: ${AI_MODEL:-llama3}
-      CORS_ORIGINS: '["http://localhost:3000"]'
+      AI_MODEL: ${AI_MODEL:-auto}
+      CORS_ORIGINS: '["http://localhost:3000","http://127.0.0.1:3000"]'
     extra_hosts:
       - "host.docker.internal:host-gateway"
     depends_on:
@@ -43,7 +44,7 @@ services:
       args:
         NUXT_API_PROXY: http://backend:8000/api/**
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
     depends_on:
       backend:
         condition: service_healthy

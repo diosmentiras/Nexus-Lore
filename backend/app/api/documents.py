@@ -2,14 +2,11 @@
 
 from __future__ import annotations
 
-import hashlib
+from fastapi import APIRouter, HTTPException, Query
+from sqlalchemy import and_, case, func, or_, select
 
-from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import func, select
-from sqlalchemy.ext.asyncio import AsyncSession
-
-from app.db.session import get_db
-from app.models import SourceDocument, World
+from app.db.session import DbSession
+from app.models import SourceDocument
 from app.schemas import (
     AiExtractResponse,
     SourceDocumentCatalog,
@@ -19,13 +16,10 @@ from app.schemas import (
     SourceDocumentUpdate,
 )
 from app.services.extraction_service import analyze_and_persist
+from app.services.records import content_hash, remove_document
+from app.services.world_service import require_world, resolve_world_id, save, scoped_record
 
 router = APIRouter(prefix="/api/documents", tags=["Source Documents"])
-
-
-def content_hash(content: str) -> str:
-    normalized = "\n".join(line.rstrip() for line in content.strip().splitlines())
-    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
 
 
 @router.get("", response_model=list[SourceDocumentResponse])
@@ -33,11 +27,11 @@ async def list_documents(
     world_id: str | None = Query(None),
     status: str | None = Query(None),
     source_site: str | None = Query(None),
-    db: AsyncSession = Depends(get_db),
+    *,
+    db: DbSession,
 ):
     stmt = select(SourceDocument).order_by(SourceDocument.updated_at.desc())
-    if world_id:
-        stmt = stmt.where(SourceDocument.world_id == world_id)
+    stmt = stmt.where(SourceDocument.world_id == await resolve_world_id(db, world_id))
     if status:
         stmt = stmt.where(SourceDocument.status == status)
     if source_site:
@@ -51,20 +45,37 @@ async def document_catalog(
     world_id: str = Query(...),
     status: str | None = Query(None),
     search: str | None = Query(None, max_length=120),
+    search_content: bool = Query(False),
     page: int = Query(1, ge=1),
     page_size: int = Query(30, ge=1, le=100),
-    db: AsyncSession = Depends(get_db),
+    *,
+    db: DbSession,
 ):
     """Return document metadata without loading article bodies."""
+    await require_world(db, world_id)
     filters = [SourceDocument.world_id == world_id]
     if status:
         filters.append(SourceDocument.status == status)
-    if search:
-        filters.append(SourceDocument.title.ilike(f"%{search.strip()}%"))
+    term = (search or "").strip()
+    columns = []
+    ranking = []
+    if term:
+        by_title = SourceDocument.title.icontains(term, autoescape=True)
+        if search_content:
+            # instr / strpos interpret %, _ and other punctuation literally.
+            # Return only a window around the first match, never a list of full texts.
+            locate = func.strpos if db.get_bind().dialect.name == "postgresql" else func.instr
+            position = locate(func.lower(SourceDocument.content), func.lower(term))
+            by_body = and_(SourceDocument.status != "missing", position > 0)
+            start = case((position > 30, position - 30), else_=1)
+            excerpt = func.substr(SourceDocument.content, start, len(term) + 78)
+            columns.append(case((by_body, excerpt)).label("match_excerpt"))
+            filters.append(or_(by_title, by_body))
+            ranking.append(case((by_title, 0), else_=1))
+        else:
+            filters.append(by_title)
 
-    total = (
-        await db.execute(select(func.count(SourceDocument.id)).where(*filters))
-    ).scalar() or 0
+    total = (await db.execute(select(func.count(SourceDocument.id)).where(*filters))).scalar() or 0
     status_rows = (
         await db.execute(
             select(SourceDocument.status, func.count(SourceDocument.id))
@@ -73,24 +84,29 @@ async def document_catalog(
         )
     ).all()
     rows = (
-        await db.execute(
-            select(
-                SourceDocument.id,
-                SourceDocument.world_id,
-                SourceDocument.title,
-                SourceDocument.url,
-                SourceDocument.source_site,
-                SourceDocument.status,
-                SourceDocument.analysis_summary,
-                SourceDocument.meta,
-                SourceDocument.updated_at,
+        (
+            await db.execute(
+                select(
+                    SourceDocument.id,
+                    SourceDocument.world_id,
+                    SourceDocument.title,
+                    SourceDocument.url,
+                    SourceDocument.source_site,
+                    SourceDocument.status,
+                    SourceDocument.analysis_summary,
+                    SourceDocument.meta,
+                    SourceDocument.updated_at,
+                    *columns,
+                )
+                .where(*filters)
+                .order_by(*ranking, SourceDocument.updated_at.desc(), SourceDocument.title.asc(), SourceDocument.id)
+                .offset((page - 1) * page_size)
+                .limit(page_size)
             )
-            .where(*filters)
-            .order_by(SourceDocument.updated_at.desc(), SourceDocument.title.asc())
-            .offset((page - 1) * page_size)
-            .limit(page_size)
         )
-    ).mappings().all()
+        .mappings()
+        .all()
+    )
 
     return SourceDocumentCatalog(
         items=[SourceDocumentCatalogItem.model_validate(dict(row)) for row in rows],
@@ -101,77 +117,52 @@ async def document_catalog(
     )
 
 
+@router.get("/choices")
+async def source_choices(world_id: str, *, db: DbSession):
+    await require_world(db, world_id)
+    rows = await db.execute(
+        select(SourceDocument.id, SourceDocument.title, SourceDocument.status)
+        .where(SourceDocument.world_id == world_id)
+        .order_by(SourceDocument.title)
+    )
+    return rows.mappings().all()
+
+
 @router.get("/{document_id}", response_model=SourceDocumentResponse)
-async def get_document(document_id: str, db: AsyncSession = Depends(get_db)):
-    document = await db.get(SourceDocument, document_id)
-    if not document:
-        raise HTTPException(404, "Source document not found")
-    return document
+async def get_document(document_id: str, world_id: str | None = None, *, db: DbSession):
+    return await scoped_record(db, SourceDocument, document_id, world_id)
 
 
 @router.post("", response_model=SourceDocumentResponse, status_code=201)
-async def create_document(data: SourceDocumentCreate, db: AsyncSession = Depends(get_db)):
-    world = await db.get(World, data.world_id)
-    if not world:
-        raise HTTPException(404, "World not found")
-
-    doc_hash = content_hash(data.content)
-    if data.url:
-        existing = (
-            await db.execute(
-                select(SourceDocument).where(
-                    SourceDocument.world_id == data.world_id,
-                    SourceDocument.url == data.url,
-                )
-            )
-        ).scalar_one_or_none()
-        if existing:
-            raise HTTPException(409, "Source document URL already exists in this world")
-
-    document = SourceDocument(**data.model_dump(by_alias=True), content_hash=doc_hash)
-    db.add(document)
-    await db.flush()
-    await db.refresh(document)
-    return document
+async def create_document(data: SourceDocumentCreate, *, db: DbSession):
+    await require_world(db, data.world_id, write=True)
+    return await save(db, SourceDocument(**data.model_dump(), content_hash=content_hash(data.content)))
 
 
 @router.patch("/{document_id}", response_model=SourceDocumentResponse)
-async def update_document(document_id: str, data: SourceDocumentUpdate, db: AsyncSession = Depends(get_db)):
-    document = await db.get(SourceDocument, document_id)
-    if not document:
-        raise HTTPException(404, "Source document not found")
-
-    update = data.model_dump(exclude_unset=True, by_alias=True)
-    if "content" in update:
-        document.content_hash = content_hash(update["content"])
-    for key, val in update.items():
-        setattr(document, key, val)
-    await db.flush()
-    await db.refresh(document)
-    return document
+async def update_document(document_id: str, data: SourceDocumentUpdate, world_id: str | None = None, *, db: DbSession):
+    document = await scoped_record(db, SourceDocument, document_id, world_id, write=True)
+    fields = data.model_dump(exclude_unset=True)
+    if "content" in fields and fields["content"] != document.content:
+        fields["content_hash"] = content_hash(fields["content"])
+        fields.setdefault("status", "imported")
+        fields.setdefault("analysis_summary", None)
+    for key, value in fields.items():
+        setattr(document, key, value)
+    return await save(db, document)
 
 
 @router.post("/{document_id}/analyze", response_model=AiExtractResponse)
-async def analyze_document(document_id: str, db: AsyncSession = Depends(get_db)):
-    document = await db.get(SourceDocument, document_id)
-    if not document:
-        raise HTTPException(404, "Source document not found")
-    document.status = "analyzing"
-    result = await analyze_and_persist(
-        db,
-        text=document.content,
-        world_id=str(document.world_id),
-        source_document_id=str(document.id),
+async def analyze_document(document_id: str, world_id: str | None = None, *, db: DbSession):
+    document = await scoped_record(db, SourceDocument, document_id, world_id)
+    if document.status == "missing":
+        raise HTTPException(422, "请先补充来源正文")
+    return await analyze_and_persist(
+        db, text=document.content, world_id=document.world_id, source_document_id=document.id
     )
-    document.status = "analyzed"
-    document.analysis_summary = f"提取实体 {len(result.entities)} 个，事件 {len(result.events)} 个。"
-    await db.flush()
-    return result
 
 
 @router.delete("/{document_id}", status_code=204)
-async def delete_document(document_id: str, db: AsyncSession = Depends(get_db)):
-    document = await db.get(SourceDocument, document_id)
-    if not document:
-        raise HTTPException(404, "Source document not found")
-    await db.delete(document)
+async def delete_document(document_id: str, world_id: str | None = None, *, db: DbSession):
+    document = await scoped_record(db, SourceDocument, document_id, world_id, write=True)
+    await remove_document(db, document)

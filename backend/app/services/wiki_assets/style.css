@@ -1,0 +1,25 @@
+* { box-sizing: border-box }
+:root { color-scheme: dark; --bg:#0b151c; --ink:#e6f1f5; --muted:#a5b6bf; --line:#2a414a; --accent:#79e4ce }
+body { margin: 0 auto; padding: 0 6vw; max-width: 1160px; background:var(--bg); color:var(--ink); font: 16px/1.85 system-ui,sans-serif; overflow-wrap:anywhere }
+header, nav { display:flex; flex-wrap:wrap; justify-content:space-between; gap: 12px 24px; align-items:center }
+header,footer { padding:22px 0; border-bottom:1px solid var(--line); font-size:.92rem }
+header>a { font-weight:700 }
+nav a { color:var(--ink) }
+footer { border-top:1px solid var(--line); border-bottom:0; color:var(--muted) }
+main { padding:clamp(32px,6vw,72px) 0 }
+h1 { font: bold clamp(2rem, 5vw, 3rem)/1.4 "Songti SC",SimSun,serif; margin:12px 0 22px }
+h2 { font-size:1.17rem; margin:8px 0 }
+p,dd { color:var(--muted); white-space:pre-line; max-width:74ch }
+a { text-decoration:none; color:var(--accent) }
+a:hover { text-decoration:underline }
+small,time { color:#f7ca8d; letter-spacing:.12em }
+.tag { display:inline-block; padding:1px 9px; font-size:.82rem; margin:6px 6px 0 0; background:#163134; border-radius:5px }
+section { margin:32px 0; border-top:1px solid var(--line); padding:12px 0 }
+input { padding:12px 14px; width:100%; max-width:40ch; border-radius:7px; background:#10232d; font:inherit; color:inherit; margin:10px 0 24px; border:1px solid var(--line) }
+article { border-bottom:1px solid var(--line); padding:16px 0; scroll-margin-top:24px }
+.cards { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(275px,100%),1fr)); gap:14px }
+.cards article { border:1px solid var(--line); border-radius:9px; padding:20px; background:#0f1c24 }
+article:target { outline:1px solid var(--accent); outline-offset:6px }
+dl { display:grid; grid-template-columns:minmax(65px,100px) 1fr; gap:10px; }
+dd { margin:0 }
+@media print { :root { --ink:black; --muted:#333; --accent:#125c59; --bg:white } nav,input,footer { display:none } article { break-inside:avoid } }
